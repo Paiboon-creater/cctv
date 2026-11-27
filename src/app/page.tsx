@@ -435,7 +435,7 @@ export default function CCTVStandaloneApp() {
             <div>
               <label className="text-xs sm:text-sm font-bold text-slate-700 block mb-1 flex items-center gap-1.5">
                 <Send className="w-4 h-4 text-sky-600" />
-                แจ้งไปยัง (ผู้รับแจ้ง / หัวหน้างาน)
+                แจ้งไปยัง (ผู้รับแจ้ง / ฝ่ายบุคคล)
               </label>
               <input
                 type="text"
@@ -773,7 +773,7 @@ export default function CCTVStandaloneApp() {
 
           <div className="bg-slate-50 px-2.5 py-1 border border-black text-[8pt] grid grid-cols-2 gap-2 mb-2 leading-tight">
             <p>
-              <strong>แจ้งไปยัง:</strong> {notifyTo1} (ผู้รับแจ้ง / หัวหน้างาน)
+              <strong>แจ้งไปยัง:</strong> {notifyTo1} (ผู้รับแจ้ง / ฝ่ายบุคคล)
             </p>
             <p>
               <strong>รายงานไปยัง:</strong> {notifyTo2} (ผู้อนุมัติ / ผู้บริหาร)
@@ -838,7 +838,7 @@ export default function CCTVStandaloneApp() {
             <div className="space-y-4">
               <p>ลงชื่อ .................................................... ผู้รับแจ้ง</p>
               <p>( {notifyTo1} )</p>
-              <p>เจ้าหน้าที่ฝ่ายความปลอดภัย / จป.วิชาชีพ</p>
+              <p>ตำแหน่ง: เจ้าหน้าที่ฝ่ายบุคคล</p>
               <p>วันที่ ......./......./........... เวลา ........:........ น.</p>
             </div>
 
