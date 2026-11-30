@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { compressImage } from "@/lib/imageCompression";
 import { cctvService, CCTVCheckpointItem, CCTVReport } from "@/services/cctvService";
+import { telegramService, TelegramConfig } from "@/services/telegramService";
 import {
   Video,
   Camera,
@@ -25,11 +26,14 @@ import {
   X,
   FileText,
   Sparkles,
+  Settings,
+  Bell,
 } from "lucide-react";
 
 const DEFAULT_INSPECTORS = ["สะเอาะ คำบุปผา", "ละมัย บุญทูล"];
-const DEFAULT_NOTIFY_1 = "ณิชาพัชร พรมทา";
-const DEFAULT_NOTIFY_2 = "ไพบูลย์ ทองเจิม";
+const DEFAULT_NOTIFY_1 = "ณิชาพัชร พรมทา"; // ฝ่ายบุคคล
+const DEFAULT_NOTIFY_2 = "ไพบูลย์ ทองเจิม"; // ผอ.ความปลอดภัย
+const DEFAULT_NOTIFY_3 = "นิภาพร แสนสุข"; // ผู้บริหาร
 
 const INITIAL_CHECKPOINTS: CCTVCheckpointItem[] = [
   { id: "cp_1", index: 1, title: "1. ป้อมยามหน้าโรงงาน", photoUrl: "", status: "ปกติ", notes: "" },
@@ -48,6 +52,7 @@ export default function CCTVStandaloneApp() {
   const [shift, setShift] = useState("กะกลางคืน (19:00 - 07:00)");
   const [notifyTo1, setNotifyTo1] = useState(DEFAULT_NOTIFY_1);
   const [notifyTo2, setNotifyTo2] = useState(DEFAULT_NOTIFY_2);
+  const [notifyTo3, setNotifyTo3] = useState(DEFAULT_NOTIFY_3);
   const [overallStatus, setOverallStatus] = useState<"ปกติ 100%" | "พบเหตุผิดปกติ">("ปกติ 100%");
   const [checkpoints, setCheckpoints] = useState<CCTVCheckpointItem[]>(INITIAL_CHECKPOINTS);
   const [generalRemarks, setGeneralRemarks] = useState("");
@@ -60,11 +65,22 @@ export default function CCTVStandaloneApp() {
   const [compressingId, setCompressingId] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<{ text: string; type: "success" | "error" | "info" } | null>(null);
 
+  // Telegram Notification State
+  const [telegramModalOpen, setTelegramModalOpen] = useState(false);
+  const [telegramConfig, setTelegramConfig] = useState<TelegramConfig>({
+    botToken: "",
+    chatId: "",
+    enabled: true,
+    sendPhotos: true,
+  });
+  const [isTestingTg, setIsTestingTg] = useState(false);
+
   const fileInputRefs = useRef<{ [key: string]: HTMLInputElement | null }>({});
 
   useEffect(() => {
     initDefaultValues();
     loadHistoryData();
+    setTelegramConfig(telegramService.getConfig());
   }, []);
 
   const initDefaultValues = () => {
@@ -189,7 +205,7 @@ export default function CCTVStandaloneApp() {
 
   const effectiveInspector = inspectorName === "OTHER" ? customInspector.trim() || "ไม่ระบุชื่อ" : inspectorName;
 
-  const handleSave = async () => {
+  const handleSave = async (): Promise<boolean> => {
     setIsSaving(true);
     try {
       const reportData: CCTVReport = {
@@ -200,6 +216,7 @@ export default function CCTVStandaloneApp() {
         shift: shift,
         notify_to_1: notifyTo1,
         notify_to_2: notifyTo2,
+        notify_to_3: notifyTo3,
         overall_status: overallStatus,
         checkpoints: checkpoints,
         general_remarks: generalRemarks,
@@ -209,22 +226,42 @@ export default function CCTVStandaloneApp() {
       const res = await cctvService.saveReport(reportData);
       await loadHistoryData();
 
-      if (res.source === "supabase") {
+      // Send to Telegram if configured
+      let tgSent = false;
+      try {
+        const tgRes = await telegramService.sendReportNotification(reportData);
+        if (tgRes.success) {
+          tgSent = true;
+        }
+      } catch (tgErr) {
+        console.warn("Telegram notification error:", tgErr);
+      }
+
+      if (tgSent) {
+        showToast("บันทึกข้อมูลและส่งแจ้งเตือน Telegram คุณไพบูลย์ เรียบร้อย 📲", "success");
+      } else if (res.source === "supabase") {
         showToast("บันทึกข้อมูลขึ้น Supabase Cloud สำเร็จเรียบร้อย", "success");
       } else {
         showToast("บันทึกข้อมูลเรียบร้อย (แคชในเครื่องพร้อมซิงค์ Cloud)", "info");
       }
+      return true;
     } catch (e) {
       console.error(e);
       showToast("เกิดข้อผิดพลาดในการบันทึก", "error");
+      return false;
     } finally {
       setIsSaving(false);
     }
   };
 
-  const handlePrint = async () => {
-    await handleSave();
-    window.print();
+  const handlePrint = () => {
+    // 1. Trigger background save asynchronously without delaying the print event
+    handleSave().catch((err) => console.warn("Background save before print:", err));
+
+    // 2. Open print dialog immediately so browser never blocks the user gesture
+    setTimeout(() => {
+      window.print();
+    }, 50);
   };
 
   const handleReset = () => {
@@ -236,6 +273,7 @@ export default function CCTVStandaloneApp() {
       setCustomInspector("");
       setNotifyTo1(DEFAULT_NOTIFY_1);
       setNotifyTo2(DEFAULT_NOTIFY_2);
+      setNotifyTo3(DEFAULT_NOTIFY_3);
       initDefaultValues();
       showToast("สร้างแบบฟอร์มรอบใหม่เรียบร้อย", "info");
     }
@@ -257,6 +295,7 @@ export default function CCTVStandaloneApp() {
     setShift(record.shift || "กะกลางคืน (19:00 - 07:00)");
     setNotifyTo1(record.notify_to_1 || DEFAULT_NOTIFY_1);
     setNotifyTo2(record.notify_to_2 || DEFAULT_NOTIFY_2);
+    setNotifyTo3(record.notify_to_3 || DEFAULT_NOTIFY_3);
     setOverallStatus(record.overall_status);
     setGeneralRemarks(record.general_remarks || "");
     setCheckpoints(record.checkpoints || []);
@@ -315,17 +354,29 @@ export default function CCTVStandaloneApp() {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setHistoryModalOpen(true)}
-            className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-slate-700 font-bold text-xs sm:text-sm border border-slate-200 transition-all shadow-xs"
-          >
-            <History className="w-4 h-4 text-blue-600" />
-            <span className="hidden sm:inline">ประวัติรายงาน</span>
-            <span className="px-2 py-0.5 rounded-full bg-blue-600 text-white text-xs font-black">
-              {historyCount}
-            </span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setTelegramModalOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 active:bg-sky-200 text-sky-700 font-bold text-xs sm:text-sm border border-sky-200 transition-all shadow-xs"
+              title="ตั้งค่าแจ้งเตือน Telegram คุณไพบูลย์"
+            >
+              <Send className="w-4 h-4 text-sky-600" />
+              <span className="hidden sm:inline">แจ้งเตือน Telegram</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setHistoryModalOpen(true)}
+              className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-slate-700 font-bold text-xs sm:text-sm border border-slate-200 transition-all shadow-xs"
+            >
+              <History className="w-4 h-4 text-blue-600" />
+              <span className="hidden sm:inline">ประวัติรายงาน</span>
+              <span className="px-2 py-0.5 rounded-full bg-blue-600 text-white text-xs font-black">
+                {historyCount}
+              </span>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -431,11 +482,11 @@ export default function CCTVStandaloneApp() {
           </div>
 
           {/* Notification Recipients (Pre-filled as requested) */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-slate-100 bg-sky-50/60 p-4 rounded-2xl border border-sky-100">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-slate-100 bg-sky-50/60 p-4 rounded-2xl border border-sky-100">
             <div>
               <label className="text-xs sm:text-sm font-bold text-slate-700 block mb-1 flex items-center gap-1.5">
                 <Send className="w-4 h-4 text-sky-600" />
-                แจ้งไปยัง (ผู้รับแจ้ง / ฝ่ายบุคคล)
+                แจ้งไปยัง (ฝ่ายบุคคล)
               </label>
               <input
                 type="text"
@@ -447,13 +498,26 @@ export default function CCTVStandaloneApp() {
 
             <div>
               <label className="text-xs sm:text-sm font-bold text-slate-700 block mb-1 flex items-center gap-1.5">
-                <UserCheck className="w-4 h-4 text-emerald-600" />
-                รายงานไปยัง (ผู้อนุมัติ / ผู้บริหาร)
+                <ShieldCheck className="w-4 h-4 text-blue-600" />
+                ผอ.ความปลอดภัย
               </label>
               <input
                 type="text"
                 value={notifyTo2}
                 onChange={(e) => setNotifyTo2(e.target.value)}
+                className="w-full bg-white border border-slate-200 rounded-xl p-2.5 text-base font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+
+            <div>
+              <label className="text-xs sm:text-sm font-bold text-slate-700 block mb-1 flex items-center gap-1.5">
+                <UserCheck className="w-4 h-4 text-emerald-600" />
+                ผู้บริหาร (ผู้อนุมัติ)
+              </label>
+              <input
+                type="text"
+                value={notifyTo3}
+                onChange={(e) => setNotifyTo3(e.target.value)}
                 className="w-full bg-white border border-slate-200 rounded-xl p-2.5 text-base font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
@@ -771,12 +835,15 @@ export default function CCTVStandaloneApp() {
             </p>
           </div>
 
-          <div className="bg-slate-50 px-2.5 py-1 border border-black text-[8pt] grid grid-cols-2 gap-2 mb-2 leading-tight">
+          <div className="bg-slate-50 px-2.5 py-1 border border-black text-[8pt] grid grid-cols-3 gap-2 mb-2 leading-tight">
             <p>
-              <strong>แจ้งไปยัง:</strong> {notifyTo1} (ผู้รับแจ้ง / ฝ่ายบุคคล)
+              <strong>แจ้งไปยัง:</strong> {notifyTo1} (ฝ่ายบุคคล)
             </p>
             <p>
-              <strong>รายงานไปยัง:</strong> {notifyTo2} (ผู้อนุมัติ / ผู้บริหาร)
+              <strong>ผอ.ความปลอดภัย:</strong> {notifyTo2}
+            </p>
+            <p>
+              <strong>ผู้บริหาร:</strong> {notifyTo3}
             </p>
           </div>
 
@@ -802,6 +869,7 @@ export default function CCTVStandaloneApp() {
                         src={cp.photoUrl}
                         alt={cp.title}
                         className="w-[45mm] h-[25mm] object-cover mx-auto border border-slate-400 block"
+                        loading="eager"
                       />
                     ) : (
                       <span className="text-slate-400 italic text-[7pt]">- ไม่มีภาพถ่ายแนบ -</span>
@@ -826,26 +894,33 @@ export default function CCTVStandaloneApp() {
             <span className="ml-1">{generalRemarks || "-"}</span>
           </div>
 
-          {/* Signature Blocks (3 Parties: Inspector, Safety Officer, Executive) */}
-          <div className="mt-4 pt-2 border-t border-black grid grid-cols-3 gap-4 text-[8pt] text-center leading-tight">
+          {/* Signature Blocks (4 Parties: Inspector, HR, Safety Director, Executive) */}
+          <div className="mt-4 pt-2 border-t border-black grid grid-cols-4 gap-2 text-[7.5pt] text-center leading-tight">
             <div className="space-y-4">
-              <p>ลงชื่อ .................................................... ผู้รายงาน</p>
+              <p>ลงชื่อ .......................................... ผู้รายงาน</p>
               <p>( {effectiveInspector} )</p>
-              <p>เจ้าหน้าที่ รปภ. ประจำตู้มอนิเตอร์ CCTV</p>
+              <p>เจ้าหน้าที่ รปภ. ประจำตู้ CCTV</p>
               <p>วันที่ ......./......./........... เวลา ........:........ น.</p>
             </div>
 
             <div className="space-y-4">
-              <p>ลงชื่อ .................................................... ผู้รับแจ้ง</p>
+              <p>ลงชื่อ .......................................... ผู้รับแจ้ง</p>
               <p>( {notifyTo1} )</p>
               <p>ตำแหน่ง: เจ้าหน้าที่ฝ่ายบุคคล</p>
               <p>วันที่ ......./......./........... เวลา ........:........ น.</p>
             </div>
 
             <div className="space-y-4">
-              <p>ลงชื่อ .................................................... ผู้อนุมัติ</p>
+              <p>ลงชื่อ .......................................... ผู้ตรวจสอบ</p>
               <p>( {notifyTo2} )</p>
-              <p>ผู้บริหาร / ผู้อำนวยการฝ่ายความปลอดภัย</p>
+              <p>ตำแหน่ง: ผู้อำนวยการฝ่ายความปลอดภัย</p>
+              <p>วันที่ ......./......./........... เวลา ........:........ น.</p>
+            </div>
+
+            <div className="space-y-4">
+              <p>ลงชื่อ .......................................... ผู้อนุมัติ</p>
+              <p>( {notifyTo3} )</p>
+              <p>ตำแหน่ง: ผู้บริหาร</p>
               <p>วันที่ ......./......./........... เวลา ........:........ น.</p>
             </div>
           </div>
@@ -1011,6 +1086,136 @@ export default function CCTVStandaloneApp() {
               >
                 ปิดหน้าต่าง
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================== TELEGRAM SETTINGS MODAL ===================== */}
+      {telegramModalOpen && (
+        <div className="no-print fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in">
+          <div className="bg-white rounded-3xl w-full max-w-lg shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between bg-sky-50/70">
+              <div className="flex items-center gap-2">
+                <Send className="w-5 h-5 text-sky-600" />
+                <h3 className="font-black text-base sm:text-lg text-slate-900">
+                  ตั้งค่าแจ้งเตือน Telegram (คุณไพบูลย์)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTelegramModalOpen(false)}
+                className="w-8 h-8 rounded-full bg-slate-200 text-slate-600 hover:bg-slate-300 flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-sm">
+              <div className="p-3.5 rounded-2xl bg-blue-50 border border-blue-200 text-xs text-blue-900 leading-relaxed">
+                💡 <strong>วิธีเชื่อมต่อ Telegram เพื่อรับรายงาน CCTV:</strong>
+                <ol className="list-decimal pl-4 mt-1.5 space-y-1">
+                  <li>รับ <strong>Bot Token</strong> จากบอททางการของ Telegram ที่ <a href="https://t.me/BotFather" target="_blank" rel="noreferrer" className="underline font-bold text-blue-700">@BotFather</a></li>
+                  <li>ดู <strong>Chat ID</strong> ของคุณไพบูลย์ หรือกลุ่ม ผ่าน <a href="https://t.me/userinfobot" target="_blank" rel="noreferrer" className="underline font-bold text-blue-700">@userinfobot</a></li>
+                  <li>กรอก Token และ Chat ID ด้านล่าง แล้วกดปุ่มทดสอบส่งข้อความได้ทันที</li>
+                </ol>
+              </div>
+
+              <div>
+                <label className="text-xs sm:text-sm font-bold text-slate-700 block mb-1">
+                  Telegram Bot Token
+                </label>
+                <input
+                  type="password"
+                  placeholder="เช่น 123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ"
+                  value={telegramConfig.botToken}
+                  onChange={(e) =>
+                    setTelegramConfig((prev) => ({ ...prev, botToken: e.target.value.trim() }))
+                  }
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs sm:text-sm font-bold text-slate-700 block mb-1">
+                  Telegram Chat ID (ของคุณไพบูลย์ หรือกลุ่ม)
+                </label>
+                <input
+                  type="text"
+                  placeholder="เช่น 123456789 หรือ -100xxxxxxxxx"
+                  value={telegramConfig.chatId}
+                  onChange={(e) =>
+                    setTelegramConfig((prev) => ({ ...prev, chatId: e.target.value.trim() }))
+                  }
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              <div className="space-y-2 pt-1">
+                <label className="flex items-center gap-2 cursor-pointer text-xs sm:text-sm font-bold text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={telegramConfig.enabled}
+                    onChange={(e) =>
+                      setTelegramConfig((prev) => ({ ...prev, enabled: e.target.checked }))
+                    }
+                    className="w-4 h-4 rounded text-blue-600 focus:ring-0"
+                  />
+                  <span>เปิดส่งแจ้งเตือน Telegram อัตโนมัติเมื่อกด "บันทึกข้อมูล"</span>
+                </label>
+
+                <label className="flex items-center gap-2 cursor-pointer text-xs sm:text-sm font-bold text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={telegramConfig.sendPhotos}
+                    onChange={(e) =>
+                      setTelegramConfig((prev) => ({ ...prev, sendPhotos: e.target.checked }))
+                    }
+                    className="w-4 h-4 rounded text-blue-600 focus:ring-0"
+                  />
+                  <span>แนบรูปภาพจุดตรวจ CCTV ส่งเข้าไปในแชทด้วย</span>
+                </label>
+              </div>
+
+              <div className="pt-2 flex items-center justify-between gap-3">
+                <button
+                  type="button"
+                  disabled={isTestingTg || !telegramConfig.botToken || !telegramConfig.chatId}
+                  onClick={async () => {
+                    setIsTestingTg(true);
+                    try {
+                      const res = await telegramService.testConnection(
+                        telegramConfig.botToken,
+                        telegramConfig.chatId
+                      );
+                      if (res.success) {
+                        showToast("ส่งข้อความทดสอบเข้า Telegram คุณไพบูลย์ สำเร็จ! ✅", "success");
+                      } else {
+                        showToast(`ทดสอบไม่สำเร็จ: ${res.message}`, "error");
+                      }
+                    } catch {
+                      showToast("เกิดข้อผิดพลาดในการเชื่อมต่อ", "error");
+                    } finally {
+                      setIsTestingTg(false);
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs disabled:opacity-50 transition-colors"
+                >
+                  {isTestingTg ? "กำลังส่งทดสอบ..." : "🔔 ทดสอบส่งข้อความ"}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    telegramService.saveConfig(telegramConfig);
+                    setTelegramModalOpen(false);
+                    showToast("บันทึกการตั้งค่า Telegram เรียบร้อยแล้ว", "success");
+                  }}
+                  className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs sm:text-sm shadow-md transition-all"
+                >
+                  บันทึกการตั้งค่า
+                </button>
+              </div>
             </div>
           </div>
         </div>
