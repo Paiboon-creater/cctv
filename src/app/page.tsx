@@ -67,6 +67,8 @@ export default function CCTVStandaloneApp() {
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [historyList, setHistoryList] = useState<CCTVReport[]>([]);
   const [historyCount, setHistoryCount] = useState(0);
+  const [historySearch, setHistorySearch] = useState("");
+  const [isSyncingCloud, setIsSyncingCloud] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [compressingId, setCompressingId] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<{ text: string; type: "success" | "error" | "info" } | null>(null);
@@ -246,11 +248,13 @@ export default function CCTVStandaloneApp() {
       }
 
       if (tgSent) {
-        showToast("บันทึกข้อมูลและส่งแจ้งเตือน Telegram คุณไพบูลย์ เรียบร้อย 📲", "success");
+        showToast("บันทึกประวัติและส่งแจ้งเตือน Telegram เรียบร้อย 📲", "success");
       } else if (res.source === "supabase") {
-        showToast("บันทึกข้อมูลขึ้น Supabase Cloud สำเร็จเรียบร้อย", "success");
+        showToast("บันทึกประวัติขึ้น Cloud สำเร็จเรียบร้อย ☁️", "success");
+      } else if (res.success) {
+        showToast("บันทึกประวัติในเครื่องเรียบร้อย (เก็บภาพ+ลายเซ็นครบ) 💾", "success");
       } else {
-        showToast("บันทึกข้อมูลเรียบร้อย (แคชในเครื่องพร้อมซิงค์ Cloud)", "info");
+        showToast("ไม่สามารถบันทึกประวัติได้ กรุณาลองใหม่", "error");
       }
       return true;
     } catch (e) {
@@ -443,6 +447,67 @@ export default function CCTVStandaloneApp() {
     }));
     showToast(`ลงวันที่ ${formatDateThai(targetDate)} ครบทั้ง 4 ช่องแล้ว`, "success");
   };
+
+  const handleSyncCloud = async () => {
+    setIsSyncingCloud(true);
+    try {
+      const res = await cctvService.syncAllLocalToCloud();
+      await loadHistoryData();
+      if (res.syncedCount > 0 && res.failedCount === 0) {
+        showToast(`ซิงค์ประวัติขึ้น Cloud สำเร็จ ${res.syncedCount} รายการ ☁️`, "success");
+      } else if (res.syncedCount > 0) {
+        showToast(`ซิงค์สำเร็จ ${res.syncedCount} รายการ (ค้าง ${res.failedCount} รายการ)`, "info");
+      } else if (res.failedCount > 0) {
+        showToast(`ยังซิงค์ Cloud ไม่ได้: ${res.lastError || "ตรวจสอบสิทธิ์ Supabase RLS"}`, "error");
+      } else {
+        showToast("ข้อมูลทั้งหมดซิงค์ขึ้น Cloud ครบแล้ว", "success");
+      }
+    } finally {
+      setIsSyncingCloud(false);
+    }
+  };
+
+  const handleExportHistory = () => {
+    const blob = new Blob([JSON.stringify(historyList, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `cctv-history-backup-${new Date().toISOString().split("T")[0]}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(`สำรองประวัติ ${historyList.length} รายการเรียบร้อย 📥`, "success");
+  };
+
+  const handleImportHistory = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (!Array.isArray(parsed)) throw new Error("รูปแบบไฟล์ไม่ถูกต้อง");
+      const imported = await cctvService.importReports(parsed);
+      await loadHistoryData();
+      showToast(`นำเข้าประวัติสำเร็จ ${imported} รายการ 📤`, "success");
+    } catch {
+      showToast("ไฟล์สำรองประวัติไม่ถูกต้อง", "error");
+    } finally {
+      e.target.value = "";
+    }
+  };
+
+  const filteredHistory = historyList.filter((item) => {
+    const q = historySearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      (item.report_no || "").toLowerCase().includes(q) ||
+      (item.report_date || "").includes(q) ||
+      formatDateThai(item.report_date || "").includes(q) ||
+      (item.inspector_name || "").toLowerCase().includes(q) ||
+      (item.shift || "").toLowerCase().includes(q)
+    );
+  });
+
+  const unsyncedCount = historyList.filter((item) => !item.synced).length;
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 pb-28 md:pb-16 font-sans">
@@ -1225,108 +1290,164 @@ export default function CCTVStandaloneApp() {
       {historyModalOpen && (
         <div className="no-print fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in">
           <div className="bg-white rounded-3xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden">
-            <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50">
-              <div className="flex items-center gap-2">
-                <History className="w-5 h-5 text-blue-600" />
-                <h3 className="font-black text-base sm:text-lg text-slate-900">
-                  ประวัติรายงาน CCTV ย้อนหลัง
-                </h3>
+            <div className="p-4 sm:p-5 border-b border-slate-100 space-y-3 bg-slate-50">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <History className="w-5 h-5 text-blue-600" />
+                  <h3 className="font-black text-base sm:text-lg text-slate-900">
+                    ประวัติรายงาน CCTV ย้อนหลัง ({historyList.length})
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setHistoryModalOpen(false)}
+                  className="w-8 h-8 rounded-full bg-slate-200 text-slate-600 hover:bg-slate-300 flex items-center justify-center"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setHistoryModalOpen(false)}
-                className="w-8 h-8 rounded-full bg-slate-200 text-slate-600 hover:bg-slate-300 flex items-center justify-center"
-              >
-                <X className="w-4 h-4" />
-              </button>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={historySearch}
+                  onChange={(e) => setHistorySearch(e.target.value)}
+                  placeholder="🔍 ค้นหาเลขที่รายงาน, วันที่ หรือชื่อ รปภ..."
+                  className="flex-1 min-w-[180px] bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs sm:text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+                {unsyncedCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={isSyncingCloud}
+                    onClick={handleSyncCloud}
+                    className="px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold disabled:opacity-50"
+                  >
+                    {isSyncingCloud ? "กำลังซิงค์..." : `☁️ ซิงค์ Cloud (${unsyncedCount})`}
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="p-4 overflow-y-auto space-y-3 flex-1 text-sm">
-              {historyList.length === 0 ? (
+              {filteredHistory.length === 0 ? (
                 <div className="text-center py-12 text-slate-400">
-                  ยังไม่มีประวัติรายงานที่บันทึก
+                  {historyList.length === 0
+                    ? "ยังไม่มีประวัติรายงานที่บันทึก"
+                    : "ไม่พบรายงานที่ตรงกับคำค้นหา"}
                 </div>
               ) : (
-                historyList.map((item) => (
-                  <div
-                    key={item.report_no}
-                    className="p-4 rounded-2xl border border-slate-200 hover:border-blue-400 bg-white hover:bg-blue-50/30 transition-all flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xs"
-                  >
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-black text-blue-700 text-sm">
-                          {item.report_no}
-                        </span>
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-xs font-black ${
-                            item.overall_status === "ปกติ 100%"
-                              ? "bg-emerald-100 text-emerald-800"
-                              : "bg-rose-100 text-rose-800"
-                          }`}
-                        >
-                          {item.overall_status}
-                        </span>
-                        {item.synced ? (
-                          <span className="text-[10px] text-emerald-600 font-bold bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
-                            Cloud
+                filteredHistory.map((item) => {
+                  const sigCount = item.signatures
+                    ? Object.values(item.signatures).filter((s) => s && s.dataUrl).length
+                    : 0;
+                  const photoCount = item.checkpoints
+                    ? item.checkpoints.filter((cp) => cp.photoUrl).length
+                    : 0;
+                  return (
+                    <div
+                      key={item.report_no}
+                      className="p-4 rounded-2xl border border-slate-200 hover:border-blue-400 bg-white hover:bg-blue-50/30 transition-all flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xs"
+                    >
+                      <div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono font-black text-blue-700 text-sm">
+                            {item.report_no}
                           </span>
-                        ) : (
-                          <span className="text-[10px] text-amber-600 font-bold bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200">
-                            Local
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-xs font-black ${
+                              item.overall_status === "ปกติ 100%"
+                                ? "bg-emerald-100 text-emerald-800"
+                                : "bg-rose-100 text-rose-800"
+                            }`}
+                          >
+                            {item.overall_status}
                           </span>
-                        )}
+                          {item.synced ? (
+                            <span className="text-[10px] text-emerald-700 font-bold bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
+                              ☁️ Cloud
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-blue-700 font-bold bg-blue-50 px-1.5 py-0.5 rounded border border-blue-200">
+                              💾 ในเครื่อง
+                            </span>
+                          )}
+                          {sigCount > 0 && (
+                            <span className="text-[10px] text-indigo-700 font-bold bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-200">
+                              ✍️ เซ็น {sigCount}/4
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-600 font-bold mt-1">
+                          📅 {formatDateThai(item.report_date)} ({item.report_hour}) | รปภ:{" "}
+                          {item.inspector_name} ({item.shift})
+                        </p>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          📷 {photoCount}/{item.checkpoints?.length || 0} ภาพ | แจ้ง: {item.notify_to_1}
+                        </p>
                       </div>
-                      <p className="text-xs text-slate-600 font-bold mt-1">
-                        📅 {formatDateThai(item.report_date)} ({item.report_hour}) | รปภ:{" "}
-                        {item.inspector_name} ({item.shift})
-                      </p>
-                      <p className="text-[11px] text-slate-400 mt-0.5">
-                        จุดตรวจ {item.checkpoints?.length || 0} จุด | แจ้ง: {item.notify_to_1}
-                      </p>
-                    </div>
 
-                    <div className="flex items-center gap-2 self-end sm:self-auto">
-                      <button
-                        type="button"
-                        onClick={() => handleLoadRecord(item)}
-                        className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-xs transition-colors"
-                      >
-                        โหลดดู / แก้ไข
-                      </button>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          if (confirm(`ต้องการลบรายงาน ${item.report_no} ใช่หรือไม่?`)) {
-                            await cctvService.deleteReport(item.report_no);
-                            await loadHistoryData();
-                            showToast("ลบรายงานเรียบร้อย", "info");
-                          }
-                        }}
-                        className="p-1.5 rounded-xl text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition-colors"
-                        title="ลบรายงาน"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      <div className="flex items-center gap-2 self-end sm:self-auto">
+                        <button
+                          type="button"
+                          onClick={() => handleLoadRecord(item)}
+                          className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-xs transition-colors"
+                        >
+                          โหลดดู / พิมพ์
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (confirm(`ต้องการลบรายงาน ${item.report_no} ใช่หรือไม่?`)) {
+                              await cctvService.deleteReport(item.report_no);
+                              await loadHistoryData();
+                              showToast("ลบรายงานเรียบร้อย", "info");
+                            }
+                          }}
+                          className="p-1.5 rounded-xl text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition-colors"
+                          title="ลบรายงาน"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
 
-            <div className="p-4 border-t border-slate-100 bg-slate-50 flex justify-between items-center">
-              <button
-                type="button"
-                onClick={() => {
-                  if (confirm("ต้องการลบประวัติที่เก็บในเครื่องทั้งหมดหรือไม่?")) {
-                    cctvService.clearLocalHistory();
-                    loadHistoryData();
-                    showToast("ลบประวัติในเครื่องเรียบร้อย", "info");
-                  }
-                }}
-                className="text-rose-600 hover:text-rose-700 text-xs font-bold"
-              >
-                ล้างประวัติในเครื่อง
-              </button>
+            <div className="p-3.5 border-t border-slate-100 bg-slate-50 flex flex-wrap justify-between items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportHistory}
+                  disabled={historyList.length === 0}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold disabled:opacity-40"
+                >
+                  📥 สำรองไฟล์ (.json)
+                </button>
+                <label className="px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold cursor-pointer">
+                  📤 นำเข้าประวัติ
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    onChange={handleImportHistory}
+                    className="hidden"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (confirm("ต้องการลบประวัติที่เก็บในเครื่องทั้งหมดหรือไม่?")) {
+                      await cctvService.clearLocalHistory();
+                      await loadHistoryData();
+                      showToast("ลบประวัติในเครื่องเรียบร้อย", "info");
+                    }
+                  }}
+                  className="text-rose-600 hover:text-rose-700 text-xs font-bold px-2 py-1"
+                >
+                  ล้างทั้งหมด
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() => setHistoryModalOpen(false)}

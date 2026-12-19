@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabase";
+import { cctvIndexedDB } from "@/lib/cctvIndexedDB";
 
 export interface CCTVCheckpointItem {
   id: string;
@@ -42,7 +43,7 @@ export interface CCTVReport {
   synced?: boolean;
 }
 
-const LOCAL_STORAGE_KEY = "cctv_standalone_monitoring_logs";
+const LEGACY_LOCAL_STORAGE_KEY = "cctv_standalone_monitoring_logs";
 const REPORT_SIGS_MAP_KEY = "cctv_report_signatures_map";
 const SAVED_SIGS_BY_NAME_KEY = "cctv_saved_signatures_by_name";
 
@@ -56,190 +57,265 @@ function getReportSignaturesMap(): Record<string, CCTVSignatures> {
   }
 }
 
-function saveReportSignaturesLocal(reportNo: string, signatures?: CCTVSignatures): void {
-  if (typeof window === "undefined" || !signatures) return;
+function getLegacyLocalReports(): CCTVReport[] {
+  if (typeof window === "undefined") return [];
   try {
-    const map = getReportSignaturesMap();
-    map[reportNo] = signatures;
-    // Keep last 40 reports' signatures to avoid quota issues
-    const keys = Object.keys(map);
-    if (keys.length > 40) {
-      keys.slice(0, keys.length - 40).forEach((k) => delete map[k]);
-    }
-    localStorage.setItem(REPORT_SIGS_MAP_KEY, JSON.stringify(map));
+    const raw = localStorage.getItem(LEGACY_LOCAL_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : [];
   } catch {
-    // ignore quota errors
+    return [];
+  }
+}
+
+function sortReportsNewest(list: CCTVReport[]): CCTVReport[] {
+  return list.slice().sort((a, b) => {
+    const dateDiff =
+      new Date(b.report_date || 0).getTime() - new Date(a.report_date || 0).getTime();
+    if (dateDiff !== 0) return dateDiff;
+    const createdDiff =
+      new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime();
+    if (createdDiff !== 0) return createdDiff;
+    return (b.report_no || "").localeCompare(a.report_no || "");
+  });
+}
+
+function packCheckpointsPayload(report: CCTVReport) {
+  return {
+    items: report.checkpoints || [],
+    notify_to_3: report.notify_to_3 || "นิภาพร แสนสุข",
+    signatures: report.signatures || {},
+  };
+}
+
+function unpackRowToReport(
+  row: Record<string, unknown>,
+  sigMap: Record<string, CCTVSignatures>
+): CCTVReport {
+  const rawCp = row.checkpoints as
+    | CCTVCheckpointItem[]
+    | { items?: CCTVCheckpointItem[]; notify_to_3?: string; signatures?: CCTVSignatures }
+    | null;
+
+  let checkpoints: CCTVCheckpointItem[] = [];
+  let notifyTo3 = (row.notify_to_3 as string) || "นิภาพร แสนสุข";
+  let signatures: CCTVSignatures | undefined =
+    (row.signatures as CCTVSignatures | undefined) || sigMap[String(row.report_no || "")];
+
+  if (Array.isArray(rawCp)) {
+    checkpoints = rawCp;
+  } else if (rawCp && typeof rawCp === "object") {
+    checkpoints = Array.isArray(rawCp.items) ? rawCp.items : [];
+    if (rawCp.notify_to_3) notifyTo3 = rawCp.notify_to_3;
+    if (rawCp.signatures && Object.keys(rawCp.signatures).length > 0) {
+      signatures = rawCp.signatures;
+    }
+  }
+
+  return {
+    id: row.id as number | undefined,
+    report_no: String(row.report_no || ""),
+    report_date: String(row.report_date || ""),
+    report_hour: String(row.report_hour || ""),
+    inspector_name: String(row.inspector_name || ""),
+    shift: String(row.shift || ""),
+    notify_to_1: String(row.notify_to_1 || "ณิชาพัชร พรมทา"),
+    notify_to_2: String(row.notify_to_2 || "ไพบูลย์ ทองเจิม"),
+    notify_to_3: notifyTo3,
+    overall_status:
+      row.overall_status === "พบเหตุผิดปกติ" ? "พบเหตุผิดปกติ" : "ปกติ 100%",
+    checkpoints,
+    general_remarks: String(row.general_remarks || ""),
+    signatures,
+    created_at: row.created_at as string | undefined,
+    synced: true,
+  };
+}
+
+async function migrateLegacyLocalStorageToIndexedDB(): Promise<void> {
+  if (typeof window === "undefined") return;
+  const legacy = getLegacyLocalReports();
+  if (legacy.length === 0) return;
+  const sigMap = getReportSignaturesMap();
+  try {
+    for (const item of legacy) {
+      const merged: CCTVReport = {
+        ...item,
+        signatures: item.signatures || sigMap[item.report_no],
+      };
+      await cctvIndexedDB.putReport(merged);
+    }
+    // Clear legacy key after successful migration to free localStorage space
+    localStorage.removeItem(LEGACY_LOCAL_STORAGE_KEY);
+  } catch (e) {
+    console.warn("Legacy migration warning:", e);
   }
 }
 
 export const cctvService = {
-  async saveReport(report: CCTVReport): Promise<{ success: boolean; source: "supabase" | "local"; error?: string }> {
-    // 1. Save locally with robust quota protection
-    if (report.signatures) {
-      saveReportSignaturesLocal(report.report_no, report.signatures);
-    }
+  async saveReport(
+    report: CCTVReport
+  ): Promise<{ success: boolean; source: "supabase" | "local"; error?: string }> {
+    const recordToStore: CCTVReport = {
+      ...report,
+      notify_to_1: report.notify_to_1 || "ณิชาพัชร พรมทา",
+      notify_to_2: report.notify_to_2 || "ไพบูลย์ ทองเจิม",
+      notify_to_3: report.notify_to_3 || "นิภาพร แสนสุข",
+      created_at: report.created_at || new Date().toISOString(),
+      synced: false,
+    };
+
+    // 1. Always save full report (with all photos & signatures) permanently to IndexedDB
+    let localSaved = false;
     try {
-      if (typeof window !== "undefined") {
-        let localList = this.getLocalReports();
-        const existingIdx = localList.findIndex((item) => item.report_no === report.report_no);
-        if (existingIdx >= 0) {
-          localList[existingIdx] = { ...report, synced: false };
-        } else {
-          localList.unshift({ ...report, synced: false });
-        }
-
-        // Limit local list to 8 reports max
-        if (localList.length > 8) {
-          localList = localList.slice(0, 8);
-        }
-
-        try {
-          localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(localList));
-        } catch (quotaErr) {
-          console.warn("Storage quota reached, trimming older photos:", quotaErr);
-          const leanList = localList.map((item, idx) => {
-            if (idx === 0) return item;
-            return {
-              ...item,
-              checkpoints: item.checkpoints?.map((cp) => ({ ...cp, photoUrl: "" })) || [],
-            };
-          });
-          try {
-            localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(leanList));
-          } catch {
-            localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(leanList.slice(0, 2)));
-          }
-        }
+      await cctvIndexedDB.putReport(recordToStore);
+      localSaved = true;
+    } catch (idbErr) {
+      console.warn("IndexedDB save error, falling back to localStorage:", idbErr);
+      try {
+        const list = getLegacyLocalReports();
+        const idx = list.findIndex((x) => x.report_no === recordToStore.report_no);
+        if (idx >= 0) list[idx] = recordToStore;
+        else list.unshift(recordToStore);
+        localStorage.setItem(LEGACY_LOCAL_STORAGE_KEY, JSON.stringify(list.slice(0, 10)));
+        localSaved = true;
+      } catch (lsErr) {
+        console.warn("Fallback localStorage save error:", lsErr);
       }
-    } catch (e) {
-      console.warn("LocalStorage save error:", e);
     }
 
-    // 2. Try inserting / updating in Supabase
+    // 2. Try syncing to Supabase Cloud using ONLY verified existing columns
+    // (notify_to_3 & signatures are packed safely inside checkpoints jsonb)
     try {
-      const basePayload = {
-        report_no: report.report_no,
-        report_date: report.report_date,
-        report_hour: report.report_hour,
-        inspector_name: report.inspector_name,
-        shift: report.shift,
-        notify_to_1: report.notify_to_1 || "ณิชาพัชร พรมทา",
-        notify_to_2: report.notify_to_2 || "ไพบูลย์ ทองเจิม",
-        notify_to_3: report.notify_to_3 || "นิภาพร แสนสุข",
-        overall_status: report.overall_status,
-        checkpoints: report.checkpoints,
-        general_remarks: report.general_remarks || "-",
+      const payload = {
+        report_no: recordToStore.report_no,
+        report_date: recordToStore.report_date,
+        report_hour: recordToStore.report_hour,
+        inspector_name: recordToStore.inspector_name,
+        shift: recordToStore.shift,
+        notify_to_1: recordToStore.notify_to_1,
+        notify_to_2: recordToStore.notify_to_2,
+        overall_status: recordToStore.overall_status,
+        checkpoints: packCheckpointsPayload(recordToStore),
+        general_remarks: recordToStore.general_remarks || "-",
       };
 
-      const payloadWithSigs = report.signatures
-        ? { ...basePayload, signatures: report.signatures }
-        : basePayload;
-
-      let { error } = await supabase
+      const { error } = await supabase
         .from("cctv_monitoring_logs")
-        .upsert(payloadWithSigs, { onConflict: "report_no" });
-
-      // Fallback cleanly if Supabase table doesn't have `signatures` column yet
-      if (error && /signatures/i.test(error.message)) {
-        const retry = await supabase
-          .from("cctv_monitoring_logs")
-          .upsert(basePayload, { onConflict: "report_no" });
-        error = retry.error;
-      }
+        .upsert(payload, { onConflict: "report_no" });
 
       if (error) {
-        console.warn("Supabase save warning (fallback to local):", error.message);
-        return { success: true, source: "local", error: error.message };
+        console.warn("Supabase save warning (kept safely in IndexedDB):", error.message);
+        return { success: localSaved, source: "local", error: error.message };
       }
 
-      // Mark local copy as synced
-      if (typeof window !== "undefined") {
-        const localList = this.getLocalReports();
-        const idx = localList.findIndex((item) => item.report_no === report.report_no);
-        if (idx >= 0) {
-          localList[idx].synced = true;
-          localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(localList));
-        }
+      // Mark IndexedDB copy as synced
+      try {
+        await cctvIndexedDB.putReport({ ...recordToStore, synced: true });
+      } catch {
+        // ignore
       }
 
       return { success: true, source: "supabase" };
     } catch (err: unknown) {
       const msg = (err as Error)?.message || "Unknown error";
-      console.warn("Supabase network error, stored in LocalStorage:", msg);
-      return { success: true, source: "local", error: msg };
+      console.warn("Supabase network error, stored in IndexedDB:", msg);
+      return { success: localSaved, source: "local", error: msg };
     }
   },
 
   async getAllReports(): Promise<CCTVReport[]> {
-    const localReports = this.getLocalReports();
+    await migrateLegacyLocalStorageToIndexedDB();
 
+    let localReports: CCTVReport[] = [];
+    try {
+      localReports = await cctvIndexedDB.getAllReports();
+    } catch {
+      localReports = getLegacyLocalReports();
+    }
+
+    const mergedMap = new Map<string, CCTVReport>();
+    localReports.forEach((r) => mergedMap.set(r.report_no, r));
+
+    // Fetch remote Cloud reports & merge
     try {
       const { data, error } = await supabase
         .from("cctv_monitoring_logs")
         .select("*")
         .order("created_at", { ascending: false })
-        .limit(100);
+        .limit(200);
 
       if (!error && Array.isArray(data) && data.length > 0) {
         const sigMap = getReportSignaturesMap();
-        const remoteReports: CCTVReport[] = data.map((row) => ({
-          id: row.id,
-          report_no: row.report_no,
-          report_date: row.report_date,
-          report_hour: row.report_hour,
-          inspector_name: row.inspector_name,
-          shift: row.shift,
-          notify_to_1: row.notify_to_1 || "ณิชาพัชร พรมทา",
-          notify_to_2: row.notify_to_2 || "ไพบูลย์ ทองเจิม",
-          notify_to_3: row.notify_to_3 || "นิภาพร แสนสุข",
-          overall_status: row.overall_status,
-          checkpoints: row.checkpoints || [],
-          general_remarks: row.general_remarks || "",
-          signatures: row.signatures || sigMap[row.report_no],
-          created_at: row.created_at,
-          synced: true,
-        }));
-
-        const mergedMap = new Map<string, CCTVReport>();
-        remoteReports.forEach((r) => mergedMap.set(r.report_no, r));
-        localReports.forEach((r) => {
-          if (!mergedMap.has(r.report_no)) {
-            mergedMap.set(r.report_no, r);
+        for (const row of data) {
+          const remote = unpackRowToReport(row as Record<string, unknown>, sigMap);
+          const localExisting = mergedMap.get(remote.report_no);
+          // Preserve local signatures if remote doesn't have them
+          if (localExisting?.signatures && (!remote.signatures || Object.keys(remote.signatures).length === 0)) {
+            remote.signatures = localExisting.signatures;
           }
-        });
-
-        const result = Array.from(mergedMap.values()).sort(
-          (a, b) => new Date(b.report_date).getTime() - new Date(a.report_date).getTime()
-        );
-
-        if (typeof window !== "undefined") {
-          localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(result));
+          mergedMap.set(remote.report_no, remote);
+          // Cache remote report in IndexedDB for instant offline access
+          cctvIndexedDB.putReport(remote).catch(() => {});
         }
-
-        return result;
       }
     } catch (e) {
-      console.warn("Could not fetch remote reports, using local:", e);
+      console.warn("Could not fetch remote reports, using IndexedDB:", e);
     }
 
-    return localReports;
+    return sortReportsNewest(Array.from(mergedMap.values()));
   },
 
-  getLocalReports(): CCTVReport[] {
-    if (typeof window === "undefined") return [];
+  async syncAllLocalToCloud(): Promise<{ syncedCount: number; failedCount: number; lastError?: string }> {
+    let localReports: CCTVReport[] = [];
     try {
-      const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
-      return raw ? JSON.parse(raw) : [];
+      localReports = await cctvIndexedDB.getAllReports();
     } catch {
-      return [];
+      localReports = getLegacyLocalReports();
     }
+    const unsynced = localReports.filter((r) => !r.synced);
+    let syncedCount = 0;
+    let failedCount = 0;
+    let lastError: string | undefined;
+
+    for (const report of unsynced) {
+      const res = await this.saveReport(report);
+      if (res.source === "supabase") {
+        syncedCount++;
+      } else {
+        failedCount++;
+        lastError = res.error;
+      }
+    }
+    return { syncedCount, failedCount, lastError };
+  },
+
+  async importReports(reports: CCTVReport[]): Promise<number> {
+    let count = 0;
+    for (const r of reports) {
+      if (r && r.report_no) {
+        await cctvIndexedDB.putReport(r);
+        count++;
+      }
+    }
+    return count;
   },
 
   async deleteReport(reportNo: string): Promise<boolean> {
+    try {
+      await cctvIndexedDB.deleteReport(reportNo);
+    } catch {
+      // ignore
+    }
     if (typeof window !== "undefined") {
-      const current = this.getLocalReports();
-      const filtered = current.filter((item) => item.report_no !== reportNo);
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(filtered));
+      try {
+        const current = getLegacyLocalReports();
+        if (current.length > 0) {
+          const filtered = current.filter((item) => item.report_no !== reportNo);
+          localStorage.setItem(LEGACY_LOCAL_STORAGE_KEY, JSON.stringify(filtered));
+        }
+      } catch {
+        // ignore
+      }
     }
 
     try {
@@ -251,9 +327,14 @@ export const cctvService = {
     return true;
   },
 
-  clearLocalHistory(): void {
+  async clearLocalHistory(): Promise<void> {
+    try {
+      await cctvIndexedDB.clearAll();
+    } catch {
+      // ignore
+    }
     if (typeof window !== "undefined") {
-      localStorage.removeItem(LOCAL_STORAGE_KEY);
+      localStorage.removeItem(LEGACY_LOCAL_STORAGE_KEY);
     }
   },
 
