@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useRef, useState, useEffect } from "react";
-import { X, Eraser, CheckCircle2, Calendar, Clock, PenTool, BookmarkCheck } from "lucide-react";
+import { X, Eraser, CheckCircle2, Calendar, PenTool, BookmarkCheck } from "lucide-react";
 
 interface SignaturePadModalProps {
   isOpen: boolean;
@@ -9,14 +9,12 @@ interface SignaturePadModalProps {
   signerName: string;
   initialSignature?: string;
   initialDate?: string;
-  initialTime?: string;
   defaultReportDate: string;
   savedSignatureForName?: string;
   onClose: () => void;
   onConfirm: (data: {
     signatureDataUrl: string;
     signedDate: string;
-    signedTime: string;
     rememberForName: boolean;
   }) => void;
 }
@@ -27,7 +25,6 @@ export default function SignaturePadModal({
   signerName,
   initialSignature = "",
   initialDate = "",
-  initialTime = "",
   defaultReportDate,
   savedSignatureForName,
   onClose,
@@ -39,20 +36,13 @@ export default function SignaturePadModal({
 
   const [hasInk, setHasInk] = useState(false);
   const [signedDate, setSignedDate] = useState("");
-  const [signedTime, setSignedTime] = useState("");
   const [rememberForName, setRememberForName] = useState(true);
   const [inkColor, setInkColor] = useState<"#1e3a8a" | "#1d4ed8" | "#0f172a">("#1d4ed8");
 
   useEffect(() => {
     if (!isOpen) return;
     const now = new Date();
-    const nowTime =
-      now.getHours().toString().padStart(2, "0") +
-      ":" +
-      now.getMinutes().toString().padStart(2, "0");
-
     setSignedDate(initialDate || defaultReportDate || now.toISOString().split("T")[0]);
-    setSignedTime(initialTime || nowTime);
     setHasInk(Boolean(initialSignature));
 
     // Setup high-DPI canvas on next frame
@@ -61,7 +51,7 @@ export default function SignaturePadModal({
     }, 30);
 
     return () => clearTimeout(timer);
-  }, [isOpen, initialSignature, initialDate, initialTime, defaultReportDate]);
+  }, [isOpen, initialSignature, initialDate, defaultReportDate]);
 
   const initCanvas = (existingDataUrl?: string) => {
     const canvas = canvasRef.current;
@@ -121,7 +111,6 @@ export default function SignaturePadModal({
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
 
-    // Draw dot on tap
     ctx.beginPath();
     ctx.arc(pt.x, pt.y, 1.3, 0, Math.PI * 2);
     ctx.fill();
@@ -176,14 +165,9 @@ export default function SignaturePadModal({
     initCanvas(savedSignatureForName);
   };
 
-  const handleUseNow = () => {
+  const handleUseToday = () => {
     const now = new Date();
     setSignedDate(now.toISOString().split("T")[0]);
-    setSignedTime(
-      now.getHours().toString().padStart(2, "0") +
-        ":" +
-        now.getMinutes().toString().padStart(2, "0")
-    );
   };
 
   const handleSaveSignature = () => {
@@ -193,7 +177,6 @@ export default function SignaturePadModal({
     onConfirm({
       signatureDataUrl: dataUrl,
       signedDate,
-      signedTime,
       rememberForName,
     });
   };
@@ -288,7 +271,6 @@ export default function SignaturePadModal({
                 </span>
               </div>
             )}
-            {/* Baseline guide */}
             <div className="pointer-events-none absolute left-6 right-6 bottom-8 border-b border-dotted border-slate-300" />
             <canvas
               ref={canvasRef}
@@ -300,8 +282,8 @@ export default function SignaturePadModal({
             />
           </div>
 
-          {/* Date & Time Inputs */}
-          <div className="grid grid-cols-2 gap-3 bg-slate-50 p-3 rounded-2xl border border-slate-200">
+          {/* Date Input Only */}
+          <div className="bg-slate-50 p-3 rounded-2xl border border-slate-200 space-y-2.5">
             <div>
               <label className="text-xs font-bold text-slate-700 flex items-center gap-1 mb-1">
                 <Calendar className="w-3.5 h-3.5 text-blue-600" />
@@ -315,22 +297,7 @@ export default function SignaturePadModal({
               />
             </div>
 
-            <div>
-              <label className="text-xs font-bold text-slate-700 flex items-center gap-1 mb-1">
-                <Clock className="w-3.5 h-3.5 text-blue-600" />
-                เวลา (ไม่บังคับ)
-              </label>
-              <div className="flex gap-1.5">
-                <input
-                  type="time"
-                  value={signedTime}
-                  onChange={(e) => setSignedTime(e.target.value)}
-                  className="w-full bg-white border border-slate-300 rounded-xl px-2 py-2 text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
-            </div>
-
-            <div className="col-span-2 flex items-center justify-between pt-1">
+            <div className="flex items-center justify-between pt-0.5">
               <label className="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
                 <input
                   type="checkbox"
@@ -343,10 +310,10 @@ export default function SignaturePadModal({
 
               <button
                 type="button"
-                onClick={handleUseNow}
+                onClick={handleUseToday}
                 className="text-xs font-extrabold text-blue-600 hover:underline shrink-0"
               >
-                ใช้เวลาตอนนี้
+                ใช้วันนี้
               </button>
             </div>
           </div>

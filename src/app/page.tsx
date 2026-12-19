@@ -377,7 +377,6 @@ export default function CCTVStandaloneApp() {
   const handleConfirmSignature = (data: {
     signatureDataUrl: string;
     signedDate: string;
-    signedTime: string;
     rememberForName: boolean;
   }) => {
     if (!activeSignRole || !activeSignerConfig) return;
@@ -386,7 +385,6 @@ export default function CCTVStandaloneApp() {
       [activeSignRole]: {
         dataUrl: data.signatureDataUrl,
         signedDate: data.signedDate,
-        signedTime: data.signedTime,
       },
     }));
     if (data.rememberForName) {
@@ -1020,30 +1018,17 @@ export default function CCTVStandaloneApp() {
                     )}
                   </div>
 
-                  {/* Date & Time row */}
-                  <div className="grid grid-cols-2 gap-2 pt-1">
-                    <div>
-                      <label className="text-[11px] font-bold text-slate-600 block mb-0.5">
-                        วันที่ลงนาม
-                      </label>
-                      <input
-                        type="date"
-                        value={entry?.signedDate || ""}
-                        onChange={(e) => handleUpdateSigField(cfg.key, "signedDate", e.target.value)}
-                        className="w-full bg-white border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[11px] font-bold text-slate-600 block mb-0.5">
-                        เวลา (ไม่บังคับ)
-                      </label>
-                      <input
-                        type="time"
-                        value={entry?.signedTime || ""}
-                        onChange={(e) => handleUpdateSigField(cfg.key, "signedTime", e.target.value)}
-                        className="w-full bg-white border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      />
-                    </div>
+                  {/* Date row */}
+                  <div className="pt-1">
+                    <label className="text-[11px] font-bold text-slate-600 block mb-0.5">
+                      วันที่ลงนาม
+                    </label>
+                    <input
+                      type="date"
+                      value={entry?.signedDate || ""}
+                      onChange={(e) => handleUpdateSigField(cfg.key, "signedDate", e.target.value)}
+                      className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
                   </div>
                 </div>
               );
@@ -1181,14 +1166,7 @@ export default function CCTVStandaloneApp() {
                       </span>
                     ) : (
                       "......./......./..........."
-                    )}{" "}
-                    เวลา{" "}
-                    {entry?.signedTime ? (
-                      <span className="font-bold text-blue-800">{entry.signedTime}</span>
-                    ) : (
-                      "........:........"
-                    )}{" "}
-                    น.
+                    )}
                   </p>
                 </div>
               );
@@ -1368,7 +1346,6 @@ export default function CCTVStandaloneApp() {
         signerName={activeSignerConfig?.name || ""}
         initialSignature={activeSignRole ? signatures[activeSignRole]?.dataUrl : ""}
         initialDate={activeSignRole ? signatures[activeSignRole]?.signedDate : ""}
-        initialTime={activeSignRole ? signatures[activeSignRole]?.signedTime : ""}
         defaultReportDate={reportDate}
         savedSignatureForName={
           activeSignerConfig ? savedSigsMap[activeSignerConfig.name.trim()] : undefined
