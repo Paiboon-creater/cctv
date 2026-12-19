@@ -2,8 +2,9 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import { compressImage } from "@/lib/imageCompression";
-import { cctvService, CCTVCheckpointItem, CCTVReport } from "@/services/cctvService";
+import { cctvService, CCTVCheckpointItem, CCTVReport, CCTVSignatures } from "@/services/cctvService";
 import { telegramService, TelegramConfig } from "@/services/telegramService";
+import SignaturePadModal from "@/components/SignaturePadModal";
 import {
   Video,
   Camera,
@@ -28,6 +29,8 @@ import {
   Sparkles,
   Settings,
   Bell,
+  PenTool,
+  BookmarkCheck,
 } from "lucide-react";
 
 const DEFAULT_INSPECTORS = ["สะเอาะ คำบุปผา", "ละมัย บุญทูล"];
@@ -56,6 +59,9 @@ export default function CCTVStandaloneApp() {
   const [overallStatus, setOverallStatus] = useState<"ปกติ 100%" | "พบเหตุผิดปกติ">("ปกติ 100%");
   const [checkpoints, setCheckpoints] = useState<CCTVCheckpointItem[]>(INITIAL_CHECKPOINTS);
   const [generalRemarks, setGeneralRemarks] = useState("");
+  const [signatures, setSignatures] = useState<CCTVSignatures>({});
+  const [savedSigsMap, setSavedSigsMap] = useState<Record<string, string>>({});
+  const [activeSignRole, setActiveSignRole] = useState<keyof CCTVSignatures | null>(null);
 
   // UI & History State
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
@@ -81,6 +87,7 @@ export default function CCTVStandaloneApp() {
     initDefaultValues();
     loadHistoryData();
     setTelegramConfig(telegramService.getConfig());
+    setSavedSigsMap(cctvService.getSavedSignaturesByName());
   }, []);
 
   const initDefaultValues = () => {
@@ -220,6 +227,7 @@ export default function CCTVStandaloneApp() {
         overall_status: overallStatus,
         checkpoints: checkpoints,
         general_remarks: generalRemarks,
+        signatures: signatures,
         created_at: new Date().toISOString(),
       };
 
@@ -274,6 +282,7 @@ export default function CCTVStandaloneApp() {
       setNotifyTo1(DEFAULT_NOTIFY_1);
       setNotifyTo2(DEFAULT_NOTIFY_2);
       setNotifyTo3(DEFAULT_NOTIFY_3);
+      setSignatures({});
       initDefaultValues();
       showToast("สร้างแบบฟอร์มรอบใหม่เรียบร้อย", "info");
     }
@@ -299,6 +308,7 @@ export default function CCTVStandaloneApp() {
     setOverallStatus(record.overall_status);
     setGeneralRemarks(record.general_remarks || "");
     setCheckpoints(record.checkpoints || []);
+    setSignatures(record.signatures || {});
 
     setHistoryModalOpen(false);
     showToast(`โหลดรายงานเลขที่ ${record.report_no} แล้ว`, "success");
@@ -313,6 +323,127 @@ export default function CCTVStandaloneApp() {
     const month = months[parseInt(parts[1]) - 1];
     const day = parseInt(parts[2]);
     return `${day} ${month} ${year}`;
+  };
+
+  const formatShortThaiDateParts = (dateStr?: string) => {
+    if (!dateStr) return null;
+    const parts = dateStr.split("-");
+    if (parts.length !== 3) return null;
+    const dd = parts[2].padStart(2, "0");
+    const mm = parts[1].padStart(2, "0");
+    const yy = String((parseInt(parts[0], 10) + 543) % 100).padStart(2, "0");
+    return { dd, mm, yy };
+  };
+
+  const signerConfigs: {
+    key: keyof CCTVSignatures;
+    roleShort: string;
+    roleFull: string;
+    positionLine: string;
+    name: string;
+  }[] = [
+    {
+      key: "inspector",
+      roleShort: "ผู้รายงาน",
+      roleFull: "ผู้รายงาน (รปภ.)",
+      positionLine: "เจ้าหน้าที่ รปภ. ประจำตู้ CCTV",
+      name: effectiveInspector,
+    },
+    {
+      key: "receiver",
+      roleShort: "ผู้รับแจ้ง",
+      roleFull: "ผู้รับแจ้ง (ฝ่ายบุคคล)",
+      positionLine: "ตำแหน่ง: เจ้าหน้าที่ฝ่ายบุคคล",
+      name: notifyTo1 || DEFAULT_NOTIFY_1,
+    },
+    {
+      key: "reviewer",
+      roleShort: "ผู้ตรวจสอบ",
+      roleFull: "ผู้ตรวจสอบ (ผอ.ความปลอดภัย)",
+      positionLine: "ตำแหน่ง: ผู้อำนวยการฝ่ายความปลอดภัย",
+      name: notifyTo2 || DEFAULT_NOTIFY_2,
+    },
+    {
+      key: "approver",
+      roleShort: "ผู้อนุมัติ",
+      roleFull: "ผู้อนุมัติ (ผู้บริหาร)",
+      positionLine: "ตำแหน่ง: ผู้บริหาร",
+      name: notifyTo3 || DEFAULT_NOTIFY_3,
+    },
+  ];
+
+  const activeSignerConfig = signerConfigs.find((s) => s.key === activeSignRole) || null;
+
+  const handleConfirmSignature = (data: {
+    signatureDataUrl: string;
+    signedDate: string;
+    signedTime: string;
+    rememberForName: boolean;
+  }) => {
+    if (!activeSignRole || !activeSignerConfig) return;
+    setSignatures((prev) => ({
+      ...prev,
+      [activeSignRole]: {
+        dataUrl: data.signatureDataUrl,
+        signedDate: data.signedDate,
+        signedTime: data.signedTime,
+      },
+    }));
+    if (data.rememberForName) {
+      cctvService.saveSignatureForName(activeSignerConfig.name, data.signatureDataUrl);
+      setSavedSigsMap(cctvService.getSavedSignaturesByName());
+    }
+    setActiveSignRole(null);
+    showToast(`ลงลายมือชื่อ ${activeSignerConfig.roleShort} (${activeSignerConfig.name}) เรียบร้อย ✍️`, "success");
+  };
+
+  const handleApplySavedSignature = (roleKey: keyof CCTVSignatures, name: string) => {
+    const saved = savedSigsMap[name.trim()];
+    if (!saved) return;
+    setSignatures((prev) => ({
+      ...prev,
+      [roleKey]: {
+        dataUrl: saved,
+        signedDate: prev[roleKey]?.signedDate || reportDate,
+        signedTime: prev[roleKey]?.signedTime || "",
+      },
+    }));
+    showToast(`ใช้ลายเซ็นที่บันทึกไว้ของ ${name} เรียบร้อย`, "success");
+  };
+
+  const handleUpdateSigField = (
+    roleKey: keyof CCTVSignatures,
+    field: "signedDate" | "signedTime",
+    value: string
+  ) => {
+    setSignatures((prev) => ({
+      ...prev,
+      [roleKey]: {
+        dataUrl: prev[roleKey]?.dataUrl || "",
+        signedDate: prev[roleKey]?.signedDate || "",
+        signedTime: prev[roleKey]?.signedTime || "",
+        [field]: value,
+      },
+    }));
+  };
+
+  const handleClearSignature = (roleKey: keyof CCTVSignatures) => {
+    setSignatures((prev) => {
+      const next = { ...prev };
+      delete next[roleKey];
+      return next;
+    });
+  };
+
+  const handleFillAllDatesFromReport = () => {
+    const targetDate = reportDate || new Date().toISOString().split("T")[0];
+    setSignatures((prev) => ({
+      inspector: { dataUrl: prev.inspector?.dataUrl || "", signedDate: targetDate, signedTime: prev.inspector?.signedTime || "" },
+      receiver: { dataUrl: prev.receiver?.dataUrl || "", signedDate: targetDate, signedTime: prev.receiver?.signedTime || "" },
+      reviewer: { dataUrl: prev.reviewer?.dataUrl || "", signedDate: targetDate, signedTime: prev.reviewer?.signedTime || "" },
+      approver: { dataUrl: prev.approver?.dataUrl || "", signedDate: targetDate, signedTime: prev.approver?.signedTime || "" },
+    }));
+    showToast(`ลงวันที่ ${formatDateThai(targetDate)} ครบทั้ง 4 ช่องแล้ว`, "success");
   };
 
   return (
@@ -791,6 +922,135 @@ export default function CCTVStandaloneApp() {
           />
         </section>
 
+        {/* ===================== SECTION 5: DIGITAL SIGNATURES & DATES (4 PARTIES) ===================== */}
+        <section className="no-print bg-white rounded-3xl p-5 sm:p-6 border border-slate-200 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+            <h2 className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
+              <PenTool className="w-5 h-5 text-blue-600" />
+              <span>ลงลายมือชื่อและวันที่ (เซ็นบนหน้าจอได้ทันที)</span>
+            </h2>
+            <button
+              type="button"
+              onClick={handleFillAllDatesFromReport}
+              className="px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-xs sm:text-sm border border-blue-200 flex items-center gap-1.5 transition-colors"
+            >
+              <Calendar className="w-4 h-4" />
+              <span>ลงวันที่รายงานให้ครบทั้ง 4 ช่อง</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {signerConfigs.map((cfg) => {
+              const entry = signatures[cfg.key];
+              const hasSig = Boolean(entry?.dataUrl);
+              const savedSig = savedSigsMap[cfg.name.trim()];
+              return (
+                <div
+                  key={cfg.key}
+                  className={`rounded-2xl p-4 border-2 transition-all space-y-3 ${
+                    hasSig
+                      ? "border-blue-300 bg-blue-50/30"
+                      : "border-slate-200 bg-slate-50/60"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <span className="text-xs font-extrabold text-blue-700 bg-blue-100 px-2.5 py-0.5 rounded-full">
+                        {cfg.roleFull}
+                      </span>
+                      <p className="text-sm sm:text-base font-black text-slate-900 mt-1">
+                        {cfg.name}
+                      </p>
+                    </div>
+                    {hasSig && (
+                      <button
+                        type="button"
+                        onClick={() => handleClearSignature(cfg.key)}
+                        className="text-xs font-bold text-rose-600 hover:bg-rose-50 px-2 py-1 rounded-lg"
+                        title="ล้างลายเซ็นช่องนี้"
+                      >
+                        ล้าง
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Signature Preview / Click-to-Sign Box */}
+                  <button
+                    type="button"
+                    onClick={() => setActiveSignRole(cfg.key)}
+                    className={`w-full h-24 rounded-xl border-2 border-dashed flex items-center justify-center overflow-hidden transition-all ${
+                      hasSig
+                        ? "border-blue-300 bg-white hover:border-blue-500"
+                        : "border-slate-300 bg-white hover:border-blue-400 hover:bg-blue-50/40"
+                    }`}
+                  >
+                    {hasSig ? (
+                      <img
+                        src={entry!.dataUrl}
+                        alt={`ลายเซ็น ${cfg.name}`}
+                        className="max-h-20 max-w-full object-contain px-2"
+                      />
+                    ) : (
+                      <span className="flex items-center gap-2 text-sm font-extrabold text-blue-600">
+                        <PenTool className="w-4 h-4" />
+                        <span>กดเพื่อเซ็นชื่อ ({cfg.roleShort})</span>
+                      </span>
+                    )}
+                  </button>
+
+                  {/* Quick buttons */}
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveSignRole(cfg.key)}
+                      className="flex-1 py-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-xs"
+                    >
+                      <PenTool className="w-3.5 h-3.5" />
+                      <span>{hasSig ? "เซ็นใหม่" : "เซ็นชื่อ"}</span>
+                    </button>
+                    {savedSig && !hasSig && (
+                      <button
+                        type="button"
+                        onClick={() => handleApplySavedSignature(cfg.key, cfg.name)}
+                        className="py-2 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-300 text-xs font-extrabold flex items-center gap-1"
+                      >
+                        <BookmarkCheck className="w-3.5 h-3.5" />
+                        <span>ใช้ลายเซ็นที่จำไว้</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Date & Time row */}
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-600 block mb-0.5">
+                        วันที่ลงนาม
+                      </label>
+                      <input
+                        type="date"
+                        value={entry?.signedDate || ""}
+                        onChange={(e) => handleUpdateSigField(cfg.key, "signedDate", e.target.value)}
+                        className="w-full bg-white border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-600 block mb-0.5">
+                        เวลา (ไม่บังคับ)
+                      </label>
+                      <input
+                        type="time"
+                        value={entry?.signedTime || ""}
+                        onChange={(e) => handleUpdateSigField(cfg.key, "signedTime", e.target.value)}
+                        className="w-full bg-white border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
         {/* ===================== PRINTABLE A4 ISO SAFETY FORMAT ===================== */}
         <div id="printableArea" className="print-only font-sans text-black">
           {/* Print Header */}
@@ -896,33 +1156,43 @@ export default function CCTVStandaloneApp() {
 
           {/* Signature Blocks (4 Parties: Inspector, HR, Safety Director, Executive) */}
           <div className="mt-4 pt-2 border-t border-black grid grid-cols-4 gap-2 text-[7.5pt] text-center leading-tight">
-            <div className="space-y-4">
-              <p>ลงชื่อ .......................................... ผู้รายงาน</p>
-              <p>( {effectiveInspector} )</p>
-              <p>เจ้าหน้าที่ รปภ. ประจำตู้ CCTV</p>
-              <p>วันที่ ......./......./........... เวลา ........:........ น.</p>
-            </div>
-
-            <div className="space-y-4">
-              <p>ลงชื่อ .......................................... ผู้รับแจ้ง</p>
-              <p>( {notifyTo1} )</p>
-              <p>ตำแหน่ง: เจ้าหน้าที่ฝ่ายบุคคล</p>
-              <p>วันที่ ......./......./........... เวลา ........:........ น.</p>
-            </div>
-
-            <div className="space-y-4">
-              <p>ลงชื่อ .......................................... ผู้ตรวจสอบ</p>
-              <p>( {notifyTo2} )</p>
-              <p>ตำแหน่ง: ผู้อำนวยการฝ่ายความปลอดภัย</p>
-              <p>วันที่ ......./......./........... เวลา ........:........ น.</p>
-            </div>
-
-            <div className="space-y-4">
-              <p>ลงชื่อ .......................................... ผู้อนุมัติ</p>
-              <p>( {notifyTo3} )</p>
-              <p>ตำแหน่ง: ผู้บริหาร</p>
-              <p>วันที่ ......./......./........... เวลา ........:........ น.</p>
-            </div>
+            {signerConfigs.map((cfg) => {
+              const entry = signatures[cfg.key];
+              const dt = formatShortThaiDateParts(entry?.signedDate);
+              return (
+                <div key={cfg.key} className="space-y-2.5">
+                  <div className="relative pt-5">
+                    {entry?.dataUrl && (
+                      <img
+                        src={entry.dataUrl}
+                        alt={`ลายเซ็น ${cfg.name}`}
+                        className="h-9 max-w-[34mm] object-contain mx-auto absolute left-1/2 -translate-x-1/2 -top-1 pointer-events-none"
+                      />
+                    )}
+                    <p>ลงชื่อ .......................................... {cfg.roleShort}</p>
+                  </div>
+                  <p>( {cfg.name} )</p>
+                  <p>{cfg.positionLine}</p>
+                  <p>
+                    วันที่{" "}
+                    {dt ? (
+                      <span className="font-bold text-blue-800">
+                        {dt.dd} / {dt.mm} / {dt.yy}
+                      </span>
+                    ) : (
+                      "......./......./..........."
+                    )}{" "}
+                    เวลา{" "}
+                    {entry?.signedTime ? (
+                      <span className="font-bold text-blue-800">{entry.signedTime}</span>
+                    ) : (
+                      "........:........"
+                    )}{" "}
+                    น.
+                  </p>
+                </div>
+              );
+            })}
           </div>
         </div>
       </main>
@@ -1090,6 +1360,22 @@ export default function CCTVStandaloneApp() {
           </div>
         </div>
       )}
+
+      {/* ===================== SIGNATURE PAD MODAL ===================== */}
+      <SignaturePadModal
+        isOpen={Boolean(activeSignRole && activeSignerConfig)}
+        roleLabel={activeSignerConfig?.roleFull || ""}
+        signerName={activeSignerConfig?.name || ""}
+        initialSignature={activeSignRole ? signatures[activeSignRole]?.dataUrl : ""}
+        initialDate={activeSignRole ? signatures[activeSignRole]?.signedDate : ""}
+        initialTime={activeSignRole ? signatures[activeSignRole]?.signedTime : ""}
+        defaultReportDate={reportDate}
+        savedSignatureForName={
+          activeSignerConfig ? savedSigsMap[activeSignerConfig.name.trim()] : undefined
+        }
+        onClose={() => setActiveSignRole(null)}
+        onConfirm={handleConfirmSignature}
+      />
 
       {/* ===================== TELEGRAM SETTINGS MODAL ===================== */}
       {telegramModalOpen && (

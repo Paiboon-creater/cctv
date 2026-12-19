@@ -11,6 +11,19 @@ export interface CCTVCheckpointItem {
   savingsPercent?: number;
 }
 
+export interface CCTVSignatureEntry {
+  dataUrl: string; // Transparent PNG base64
+  signedDate: string; // YYYY-MM-DD
+  signedTime?: string; // HH:mm
+}
+
+export interface CCTVSignatures {
+  inspector?: CCTVSignatureEntry; // ผู้รายงาน
+  receiver?: CCTVSignatureEntry; // ผู้รับแจ้ง (ฝ่ายบุคคล)
+  reviewer?: CCTVSignatureEntry; // ผู้ตรวจสอบ (ผอ.ความปลอดภัย)
+  approver?: CCTVSignatureEntry; // ผู้อนุมัติ (ผู้บริหาร)
+}
+
 export interface CCTVReport {
   id?: number;
   report_no: string;
@@ -24,15 +37,47 @@ export interface CCTVReport {
   overall_status: "ปกติ 100%" | "พบเหตุผิดปกติ";
   checkpoints: CCTVCheckpointItem[];
   general_remarks: string;
+  signatures?: CCTVSignatures;
   created_at?: string;
   synced?: boolean;
 }
 
 const LOCAL_STORAGE_KEY = "cctv_standalone_monitoring_logs";
+const REPORT_SIGS_MAP_KEY = "cctv_report_signatures_map";
+const SAVED_SIGS_BY_NAME_KEY = "cctv_saved_signatures_by_name";
+
+function getReportSignaturesMap(): Record<string, CCTVSignatures> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(REPORT_SIGS_MAP_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveReportSignaturesLocal(reportNo: string, signatures?: CCTVSignatures): void {
+  if (typeof window === "undefined" || !signatures) return;
+  try {
+    const map = getReportSignaturesMap();
+    map[reportNo] = signatures;
+    // Keep last 40 reports' signatures to avoid quota issues
+    const keys = Object.keys(map);
+    if (keys.length > 40) {
+      keys.slice(0, keys.length - 40).forEach((k) => delete map[k]);
+    }
+    localStorage.setItem(REPORT_SIGS_MAP_KEY, JSON.stringify(map));
+  } catch {
+    // ignore quota errors
+  }
+}
 
 export const cctvService = {
   async saveReport(report: CCTVReport): Promise<{ success: boolean; source: "supabase" | "local"; error?: string }> {
     // 1. Save locally with robust quota protection
+    if (report.signatures) {
+      saveReportSignaturesLocal(report.report_no, report.signatures);
+    }
     try {
       if (typeof window !== "undefined") {
         let localList = this.getLocalReports();
@@ -72,7 +117,7 @@ export const cctvService = {
 
     // 2. Try inserting / updating in Supabase
     try {
-      const payload = {
+      const basePayload = {
         report_no: report.report_no,
         report_date: report.report_date,
         report_hour: report.report_hour,
@@ -86,9 +131,21 @@ export const cctvService = {
         general_remarks: report.general_remarks || "-",
       };
 
-      const { error } = await supabase
+      const payloadWithSigs = report.signatures
+        ? { ...basePayload, signatures: report.signatures }
+        : basePayload;
+
+      let { error } = await supabase
         .from("cctv_monitoring_logs")
-        .upsert(payload, { onConflict: "report_no" });
+        .upsert(payloadWithSigs, { onConflict: "report_no" });
+
+      // Fallback cleanly if Supabase table doesn't have `signatures` column yet
+      if (error && /signatures/i.test(error.message)) {
+        const retry = await supabase
+          .from("cctv_monitoring_logs")
+          .upsert(basePayload, { onConflict: "report_no" });
+        error = retry.error;
+      }
 
       if (error) {
         console.warn("Supabase save warning (fallback to local):", error.message);
@@ -124,6 +181,7 @@ export const cctvService = {
         .limit(100);
 
       if (!error && Array.isArray(data) && data.length > 0) {
+        const sigMap = getReportSignaturesMap();
         const remoteReports: CCTVReport[] = data.map((row) => ({
           id: row.id,
           report_no: row.report_no,
@@ -137,6 +195,7 @@ export const cctvService = {
           overall_status: row.overall_status,
           checkpoints: row.checkpoints || [],
           general_remarks: row.general_remarks || "",
+          signatures: row.signatures || sigMap[row.report_no],
           created_at: row.created_at,
           synced: true,
         }));
@@ -195,6 +254,27 @@ export const cctvService = {
   clearLocalHistory(): void {
     if (typeof window !== "undefined") {
       localStorage.removeItem(LOCAL_STORAGE_KEY);
+    }
+  },
+
+  getSavedSignaturesByName(): Record<string, string> {
+    if (typeof window === "undefined") return {};
+    try {
+      const raw = localStorage.getItem(SAVED_SIGS_BY_NAME_KEY);
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  },
+
+  saveSignatureForName(name: string, dataUrl: string): void {
+    if (typeof window === "undefined" || !name.trim() || !dataUrl) return;
+    try {
+      const map = this.getSavedSignaturesByName();
+      map[name.trim()] = dataUrl;
+      localStorage.setItem(SAVED_SIGS_BY_NAME_KEY, JSON.stringify(map));
+    } catch {
+      // ignore
     }
   },
 };

@@ -16,8 +16,12 @@ CREATE TABLE IF NOT EXISTS "cctv_monitoring_logs" (
     "overall_status" text NOT NULL,
     "checkpoints" jsonb NOT NULL,
     "general_remarks" text,
+    "signatures" jsonb,
     "created_at" timestamp with time zone DEFAULT now()
 );
+
+-- กรณีสร้างตารางไว้แล้ว ให้รันคำสั่งด้านล่างเพื่อเพิ่มคอลัมน์เก็บลายเซ็นบน Cloud
+ALTER TABLE "cctv_monitoring_logs" ADD COLUMN IF NOT EXISTS "signatures" jsonb;
 
 -- สร้าง Index เพื่อให้ค้นหาตามวันที่และเลขที่รายงานได้เร็วที่สุด
 CREATE INDEX IF NOT EXISTS "idx_cctv_report_no" ON "cctv_monitoring_logs" ("report_no");
