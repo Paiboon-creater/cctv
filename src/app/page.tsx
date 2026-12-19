@@ -34,7 +34,7 @@ import {
 } from "lucide-react";
 
 const DEFAULT_INSPECTORS = ["สะเอาะ คำบุปผา", "ละมัย บุญทูล"];
-const DEFAULT_NOTIFY_1 = "ณิชาพัชร พรมทา"; // ฝ่ายบุคคล
+const DEFAULT_NOTIFY_1 = "ณิชาพัฒน์ พรหมทา"; // ฝ่ายบุคคล
 const DEFAULT_NOTIFY_2 = "ไพบูลย์ ทองเจิม"; // ผอ.ความปลอดภัย
 const DEFAULT_NOTIFY_3 = "นิภาพร แสนสุข"; // ผู้บริหาร
 

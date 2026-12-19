@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS "cctv_monitoring_logs" (
     "report_hour" text NOT NULL,
     "inspector_name" text NOT NULL,
     "shift" text NOT NULL,
-    "notify_to_1" text DEFAULT 'ณิชาพัชร พรมทา',
+    "notify_to_1" text DEFAULT 'ณิชาพัฒน์ พรหมทา',
     "notify_to_2" text DEFAULT 'ไพบูลย์ ทองเจิม',
     "overall_status" text NOT NULL,
     "checkpoints" jsonb NOT NULL,

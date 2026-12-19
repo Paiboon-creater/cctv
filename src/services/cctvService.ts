@@ -32,7 +32,7 @@ export interface CCTVReport {
   report_hour: string;
   inspector_name: string;
   shift: string;
-  notify_to_1: string; // ฝ่ายบุคคล (ณิชาพัชร พรมทา)
+  notify_to_1: string; // ฝ่ายบุคคล (ณิชาพัฒน์ พรหมทา)
   notify_to_2: string; // ผอ.ความปลอดภัย (ไพบูลย์ ทองเจิม)
   notify_to_3?: string; // ผู้บริหาร (นิภาพร แสนสุข)
   overall_status: "ปกติ 100%" | "พบเหตุผิดปกติ";
@@ -118,7 +118,7 @@ function unpackRowToReport(
     report_hour: String(row.report_hour || ""),
     inspector_name: String(row.inspector_name || ""),
     shift: String(row.shift || ""),
-    notify_to_1: String(row.notify_to_1 || "ณิชาพัชร พรมทา"),
+    notify_to_1: String(row.notify_to_1 || "ณิชาพัฒน์ พรหมทา"),
     notify_to_2: String(row.notify_to_2 || "ไพบูลย์ ทองเจิม"),
     notify_to_3: notifyTo3,
     overall_status:
@@ -157,7 +157,7 @@ export const cctvService = {
   ): Promise<{ success: boolean; source: "supabase" | "local"; error?: string }> {
     const recordToStore: CCTVReport = {
       ...report,
-      notify_to_1: report.notify_to_1 || "ณิชาพัชร พรมทา",
+      notify_to_1: report.notify_to_1 || "ณิชาพัฒน์ พรหมทา",
       notify_to_2: report.notify_to_2 || "ไพบูลย์ ทองเจิม",
       notify_to_3: report.notify_to_3 || "นิภาพร แสนสุข",
       created_at: report.created_at || new Date().toISOString(),
